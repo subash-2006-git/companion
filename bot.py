@@ -84,10 +84,13 @@ class CompanionBot(discord.Client):
         """Start a tiny web server so Render sees an open port."""
 
         async def health(request):
-            return web.Response(text="ok" if self.is_ready() else "starting")
+            # This is a process liveness check. Discord may still be logging in
+            # or syncing voice state, but the HTTP service is available either way.
+            return web.Response(text="ok")
 
         app = web.Application()
         app.router.add_get("/", health)
+        app.router.add_get("/health", health)
         self.web_runner = web.AppRunner(app, access_log=None)
         await self.web_runner.setup()
         port = int(os.environ.get("PORT") or "10000")
@@ -152,12 +155,12 @@ class CompanionBot(discord.Client):
         log.info("Logged in as %s", self.user)
         # Catch up if you were already in a call when the bot started.
         for guild in self.guilds:
-            await self.follow(guild)
+            asyncio.create_task(self.follow(guild))
 
     async def on_voice_state_update(self, member, before, after):
         # Ignore other people, and mute/deafen/stream changes.
         if member.id == OWNER_ID and before.channel != after.channel:
-            await self.follow(member.guild)
+            asyncio.create_task(self.follow(member.guild))
 
 
 async def main():
