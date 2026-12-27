@@ -15,6 +15,7 @@ from collections import defaultdict
 from pathlib import Path
 
 import discord
+from aiohttp import web
 from dotenv import load_dotenv
 
 # Read the .env next to this script; utf-8-sig also copes with a Windows BOM.
@@ -36,6 +37,25 @@ class CompanionBot(discord.Client):
         super().__init__(intents=intents)
         # One lock per server, so quick channel hopping can't overlap connects.
         self.locks = defaultdict(asyncio.Lock)
+
+    async def setup_hook(self):
+        """Start a tiny web server so Render sees an open port."""
+
+        async def health(request):
+            return web.Response(text="ok" if self.is_ready() else "starting")
+
+        app = web.Application()
+        app.router.add_get("/", health)
+        self.web_runner = web.AppRunner(app, access_log=None)
+        await self.web_runner.setup()
+        port = int(os.environ.get("PORT", "10000"))
+        await web.TCPSite(self.web_runner, "0.0.0.0", port).start()
+        log.info("Web server listening on port %d", port)
+
+    async def close(self):
+        if getattr(self, "web_runner", None):
+            await self.web_runner.cleanup()
+        await super().close()
 
     async def follow(self, guild: discord.Guild):
         """Follow the owner, then check that the bot actually stayed."""
