@@ -18,11 +18,15 @@ import discord
 from aiohttp import web
 from dotenv import load_dotenv
 
-# Read the .env next to this script; utf-8-sig also copes with a Windows BOM.
-load_dotenv(Path(__file__).with_name(".env"), override=True, encoding="utf-8-sig")
+# Keep local .env values as development defaults. Render's environment variables
+# must take precedence when the same key exists in both places.
+load_dotenv(Path(__file__).with_name(".env"), override=False, encoding="utf-8-sig")
 
 TOKEN = os.environ.get("DISCORD_TOKEN")
-OWNER_ID = int(os.environ.get("OWNER_ID", "0"))
+try:
+    OWNER_ID = int(os.environ.get("OWNER_ID", "0"))
+except ValueError as exc:
+    raise SystemExit("OWNER_ID must be your numeric Discord user ID.") from exc
 
 log = logging.getLogger("discord.companion")
 
@@ -126,5 +130,7 @@ async def main():
 
 if __name__ == "__main__":
     if not TOKEN or not OWNER_ID:
-        raise SystemExit("Add DISCORD_TOKEN and OWNER_ID to the .env file next to this script.")
+        raise SystemExit(
+            "Set DISCORD_TOKEN and OWNER_ID in the environment (or in a local .env file)."
+        )
     asyncio.run(main())
