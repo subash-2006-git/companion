@@ -52,7 +52,8 @@ class CompanionBot(discord.Client):
         app.router.add_get("/", health)
         self.web_runner = web.AppRunner(app, access_log=None)
         await self.web_runner.setup()
-        port = int(os.environ.get("PORT", "10000"))
+        port = int(os.environ.get("PORT") or "10000")
+        log.info("Starting HTTP health server on 0.0.0.0:%d", port)
         await web.TCPSite(self.web_runner, "0.0.0.0", port).start()
         log.info("Web server listening on port %d", port)
 
@@ -124,7 +125,9 @@ class CompanionBot(discord.Client):
 async def main():
     discord.utils.setup_logging(root=True)
     async with CompanionBot() as bot:
-        await bot.start_web()  # open the port before logging in to Discord
+        # Render must be able to detect the HTTP port even if Discord's gateway
+        # takes time to connect.
+        await bot.start_web()
         await bot.start(TOKEN)
 
 
