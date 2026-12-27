@@ -38,7 +38,7 @@ class CompanionBot(discord.Client):
         # One lock per server, so quick channel hopping can't overlap connects.
         self.locks = defaultdict(asyncio.Lock)
 
-    async def setup_hook(self):
+    async def start_web(self):
         """Start a tiny web server so Render sees an open port."""
 
         async def health(request):
@@ -117,7 +117,14 @@ class CompanionBot(discord.Client):
             await self.follow(member.guild)
 
 
+async def main():
+    discord.utils.setup_logging(root=True)
+    async with CompanionBot() as bot:
+        await bot.start_web()  # open the port before logging in to Discord
+        await bot.start(TOKEN)
+
+
 if __name__ == "__main__":
     if not TOKEN or not OWNER_ID:
         raise SystemExit("Add DISCORD_TOKEN and OWNER_ID to the .env file next to this script.")
-    CompanionBot().run(TOKEN, root_logger=True)
+    asyncio.run(main())
