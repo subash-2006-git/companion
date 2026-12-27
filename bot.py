@@ -1,0 +1,103 @@
+"""Companion bot: joins your voice channel and follows you around.
+
+Setup:
+    pip install -r requirements.txt
+    Put these two lines in a file named .env next to this script:
+        DISCORD_TOKEN=your-bot-token
+        OWNER_ID=your-discord-user-id
+    python bot.py
+"""
+
+import asyncio
+import logging
+import os
+from collections import defaultdict
+from pathlib import Path
+
+import discord
+from dotenv import load_dotenv
+
+# Read the .env next to this script; utf-8-sig also copes with a Windows BOM.
+load_dotenv(Path(__file__).with_name(".env"), override=True, encoding="utf-8-sig")
+
+TOKEN = os.environ.get("DISCORD_TOKEN")
+OWNER_ID = int(os.environ.get("OWNER_ID", "0"))
+
+log = logging.getLogger("discord.companion")
+
+# Neither of these is a privileged intent.
+intents = discord.Intents.none()
+intents.guilds = True
+intents.voice_states = True
+
+
+class CompanionBot(discord.Client):
+    def __init__(self):
+        super().__init__(intents=intents)
+        # One lock per server, so quick channel hopping can't overlap connects.
+        self.locks = defaultdict(asyncio.Lock)
+
+    async def follow(self, guild: discord.Guild):
+        """Follow the owner, then check that the bot actually stayed."""
+        for attempt in range(1, 4):
+            await self.sync_voice(guild)
+            await asyncio.sleep(5)
+
+            owner = guild.get_member(OWNER_ID)
+            target = owner.voice.channel if owner and owner.voice else None
+            voice = guild.voice_client
+            if target is None:
+                if voice is None:
+                    return
+            elif voice and voice.is_connected() and voice.channel.id == target.id:
+                return
+            log.warning("Not where you are yet (check %d of 3)", attempt)
+
+    async def sync_voice(self, guild: discord.Guild):
+        """Put the bot wherever the owner is right now in this server."""
+        async with self.locks[guild.id]:
+            owner = guild.get_member(OWNER_ID)
+            target = owner.voice.channel if owner and owner.voice else None
+            voice = guild.voice_client
+
+            try:
+                if target is None:
+                    if voice:
+                        await voice.disconnect(force=True)
+                        log.info("You left voice, so I left too (%s)", guild.name)
+                    return
+
+                perms = target.permissions_for(guild.me)
+                if not (perms.view_channel and perms.connect):
+                    log.warning("No permission to join %s", target.name)
+                    return
+
+                if voice and voice.is_connected() and voice.channel.id == target.id:
+                    return
+
+                if voice:
+                    # Leave and join fresh: more dependable than move_to().
+                    await voice.disconnect(force=True)
+                    await asyncio.sleep(1)
+
+                await target.connect(self_deaf=True)
+                log.info("Joined %s", target.name)
+            except (discord.DiscordException, asyncio.TimeoutError):
+                log.exception("Could not follow you in %s", guild.name)
+
+    async def on_ready(self):
+        log.info("Logged in as %s", self.user)
+        # Catch up if you were already in a call when the bot started.
+        for guild in self.guilds:
+            await self.follow(guild)
+
+    async def on_voice_state_update(self, member, before, after):
+        # Ignore other people, and mute/deafen/stream changes.
+        if member.id == OWNER_ID and before.channel != after.channel:
+            await self.follow(member.guild)
+
+
+if __name__ == "__main__":
+    if not TOKEN or not OWNER_ID:
+        raise SystemExit("Add DISCORD_TOKEN and OWNER_ID to the .env file next to this script.")
+    CompanionBot().run(TOKEN, root_logger=True)
