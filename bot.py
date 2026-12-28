@@ -135,7 +135,12 @@ class CompanionBot(discord.Client):
                     return
             elif voice and voice.is_connected() and voice.channel.id == target.id:
                 return
-            log.warning("Not where you are yet (check %d of 3)", attempt)
+            log.warning(
+                "Not in the owner's current voice channel in %s (%s) (check %d of 3)",
+                guild.name,
+                guild.id,
+                attempt,
+            )
             if attempt <= len(retry_delays):
                 await asyncio.sleep(retry_delays[attempt - 1])
 
@@ -150,7 +155,11 @@ class CompanionBot(discord.Client):
                 if target is None:
                     if voice:
                         await voice.disconnect(force=True)
-                        log.info("You left voice, so I left too (%s)", guild.name)
+                        log.info(
+                            "Owner left voice; disconnected from %s (%s)",
+                            guild.name,
+                            guild.id,
+                        )
                     return
 
                 perms = target.permissions_for(guild.me)
@@ -180,9 +189,15 @@ class CompanionBot(discord.Client):
                     await asyncio.sleep(1)
 
                 await target.connect(self_deaf=True)
-                log.info("Joined %s", target.name)
+                log.info(
+                    "Joined voice channel %s (%s) in %s (%s)",
+                    target.name,
+                    target.id,
+                    guild.name,
+                    guild.id,
+                )
             except (discord.DiscordException, asyncio.TimeoutError):
-                log.exception("Could not follow you in %s", guild.name)
+                log.exception("Could not follow owner in %s (%s)", guild.name, guild.id)
 
     async def on_ready(self):
         log.info("Logged in as %s", self.user)
