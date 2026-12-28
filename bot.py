@@ -11,11 +11,9 @@ Setup:
 import asyncio
 import logging
 import os
-import random
 from collections import defaultdict
 from pathlib import Path
 
-import aiohttp
 import discord
 from aiohttp import web
 from dotenv import load_dotenv
@@ -31,42 +29,6 @@ except ValueError as exc:
     raise SystemExit("OWNER_ID must be your numeric Discord user ID.") from exc
 
 log = logging.getLogger("discord.companion")
-LOGIN_CHECK_URL = "https://discord.com/api/v10/users/@me"
-LOGIN_BACKOFF_START = 60
-LOGIN_BACKOFF_MAX = 900
-
-
-async def wait_until_discord_allows_login(token: str):
-    """Wait out Discord API rate limits before opening the gateway session."""
-    delay = LOGIN_BACKOFF_START
-    timeout = aiohttp.ClientTimeout(total=20)
-    headers = {"Authorization": f"Bot {token}"}
-
-    async with aiohttp.ClientSession(headers=headers, timeout=timeout) as session:
-        while True:
-            retry_after = None
-            try:
-                async with session.get(LOGIN_CHECK_URL) as response:
-                    if response.status == 200:
-                        log.info("Discord login check succeeded")
-                        return
-                    if response.status == 401:
-                        raise discord.LoginFailure("Discord rejected DISCORD_TOKEN")
-
-                    retry_after = response.headers.get("Retry-After")
-                    reason = f"HTTP {response.status}"
-                    if response.status == 429 and not retry_after:
-                        reason += " (likely a temporary shared IP rate limit)"
-            except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
-                reason = f"network error ({type(exc).__name__})"
-
-            try:
-                wait = max(float(retry_after), 1.0) if retry_after else delay + random.uniform(0, 15)
-            except ValueError:
-                wait = delay + random.uniform(0, 15)
-            log.warning("Discord login check blocked: %s; retrying in %.0fs", reason, wait)
-            await asyncio.sleep(wait)
-            delay = min(delay * 2, LOGIN_BACKOFF_MAX)
 
 # Neither of these is a privileged intent.
 intents = discord.Intents.none()
@@ -223,7 +185,6 @@ async def main():
         # takes time to connect.
         await bot.start_web()
         try:
-            await wait_until_discord_allows_login(TOKEN)
             await bot.start(TOKEN)
         except discord.LoginFailure:
             log.error("Discord rejected DISCORD_TOKEN; check the Render environment variable.")
