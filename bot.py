@@ -100,9 +100,15 @@ class CompanionBot(discord.Client):
             # or syncing voice state, but the HTTP service is available either way.
             return web.Response(text="ok")
 
+        async def readiness(request):
+            if self.is_ready():
+                return web.json_response({"status": "ready"})
+            return web.json_response({"status": "starting"}, status=503)
+
         app = web.Application()
         app.router.add_get("/", health)
         app.router.add_get("/health", health)
+        app.router.add_get("/ready", readiness)
         self.web_runner = web.AppRunner(app, access_log=None)
         await self.web_runner.setup()
         port = int(os.environ.get("PORT") or "10000")
