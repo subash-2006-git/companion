@@ -79,6 +79,12 @@ class CompanionBot(discord.Client):
         log.info("Web server listening on port %d", port)
 
     async def close(self):
+        tasks = [task for task in self.follow_tasks.values() if not task.done()]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self.follow_tasks.clear()
         if getattr(self, "web_runner", None):
             await self.web_runner.cleanup()
         await super().close()
