@@ -117,9 +117,9 @@ class CompanionBot(discord.Client):
 
     async def follow(self, guild: discord.Guild):
         """Follow the owner, then check that the bot actually stayed."""
-        for attempt in range(1, 4):
+        retry_delays = (1, 2)
+        for attempt in range(1, len(retry_delays) + 2):
             await self.sync_voice(guild)
-            await asyncio.sleep(5)
 
             owner = guild.get_member(OWNER_ID)
             target = owner.voice.channel if owner and owner.voice else None
@@ -130,6 +130,8 @@ class CompanionBot(discord.Client):
             elif voice and voice.is_connected() and voice.channel.id == target.id:
                 return
             log.warning("Not where you are yet (check %d of 3)", attempt)
+            if attempt <= len(retry_delays):
+                await asyncio.sleep(retry_delays[attempt - 1])
 
     async def sync_voice(self, guild: discord.Guild):
         """Put the bot wherever the owner is right now in this server."""
