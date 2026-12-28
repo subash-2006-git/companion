@@ -197,6 +197,11 @@ class CompanionBot(discord.Client):
 
 
 async def main():
+    if not TOKEN or not TOKEN.strip():
+        raise SystemExit("Set DISCORD_TOKEN in the environment (or in a local .env file).")
+    if OWNER_ID <= 0:
+        raise SystemExit("Set OWNER_ID to your positive numeric Discord user ID.")
+
     discord.utils.setup_logging(root=True)
     async with CompanionBot() as bot:
         # Render must be able to detect the HTTP port even if Discord's gateway
@@ -211,8 +216,4 @@ async def main():
 
 
 if __name__ == "__main__":
-    if not TOKEN or not OWNER_ID:
-        raise SystemExit(
-            "Set DISCORD_TOKEN and OWNER_ID in the environment (or in a local .env file)."
-        )
     asyncio.run(main())
