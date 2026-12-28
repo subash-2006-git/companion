@@ -39,6 +39,7 @@ DEFAULT_SETTINGS = {
     "greeting_enabled": False,
     "greeting": "",
     "summary_channel": None,
+    "fallback_voice_channel": None,
     "follow_mode": "owner",
     "friends": [],
 }
@@ -56,6 +57,7 @@ class CompanionBot(discord.Client):
         self.locks = defaultdict(asyncio.Lock)
         self.follow_tasks = {}
         self.paused_guilds = set()
+        self.returning_guilds = set()
         self.sessions = {}
         self.settings = self.load_settings()
         self.commands_synced = False
@@ -98,6 +100,19 @@ class CompanionBot(discord.Client):
                 if member and member.voice and member.voice.channel:
                     return member
         return None
+
+    def desired_voice_channel(self, guild: discord.Guild):
+        settings = self.guild_settings(guild.id)
+        channel_id = settings["fallback_voice_channel"]
+        fallback = guild.get_channel(channel_id) if channel_id else None
+        if guild.id in self.returning_guilds and isinstance(fallback, discord.VoiceChannel):
+            return fallback, True
+        member = self.target_member(guild)
+        if member and member.voice and member.voice.channel:
+            return member.voice.channel, False
+        if isinstance(fallback, discord.VoiceChannel):
+            return fallback, True
+        return None, True
 
     def start_session(self, guild: discord.Guild, channel: discord.VoiceChannel):
         session = self.sessions.setdefault(
@@ -255,8 +270,7 @@ class CompanionBot(discord.Client):
         for attempt in range(1, len(retry_delays) + 2):
             await self.sync_voice(guild)
 
-            member = self.target_member(guild)
-            target = member.voice.channel if member and member.voice else None
+            target, _ = self.desired_voice_channel(guild)
             voice = guild.voice_client
             if target is None:
                 if voice is None:
@@ -277,8 +291,7 @@ class CompanionBot(discord.Client):
         if guild.id in self.paused_guilds:
             return
         async with self.locks[guild.id]:
-            member = self.target_member(guild)
-            target = member.voice.channel if member and member.voice else None
+            target, returning_to_fallback = self.desired_voice_channel(guild)
             voice = guild.voice_client
 
             try:
@@ -293,6 +306,10 @@ class CompanionBot(discord.Client):
                             guild.id,
                         )
                     return
+
+                if returning_to_fallback and voice and voice.channel.id != target.id:
+                    self.close_segment(guild)
+                    await self.finish_session(guild)
 
                 perms = target.permissions_for(guild.me)
                 missing = [
@@ -322,8 +339,9 @@ class CompanionBot(discord.Client):
                     await asyncio.sleep(1)
 
                 await target.connect(self_deaf=True)
-                self.start_session(guild, target)
-                await self.post_greeting(guild, target)
+                if not returning_to_fallback:
+                    self.start_session(guild, target)
+                    await self.post_greeting(guild, target)
                 await self.update_mood(guild)
                 log.info(
                     "Joined voice channel %s (%s) in %s (%s)",
@@ -355,7 +373,10 @@ class CompanionBot(discord.Client):
         is_friend = member.id in settings["friends"] and settings["follow_mode"] == "friends"
         if (member.id == OWNER_ID or is_friend) and before.channel != after.channel:
             if before.channel is not None and after.channel is None:
+                self.returning_guilds.add(member.guild.id)
                 await self.notify_departure(member.guild, member, before.channel.name)
+            elif after.channel is not None:
+                self.returning_guilds.discard(member.guild.id)
             self.schedule_follow(member.guild)
             await self.update_mood(member.guild)
 
@@ -437,6 +458,32 @@ class CompanionCommands(app_commands.Group):
         interaction.client.save_settings()
         await interaction.response.send_message("Voice journey summaries turned off.", ephemeral=True)
 
+    @app_commands.command(name="return-channel", description="Choose where the companion goes when a followed person leaves voice")
+    async def return_channel(self, interaction: discord.Interaction, channel: discord.VoiceChannel):
+        if not await self.owner_only(interaction):
+            return
+        bot = interaction.client
+        settings = bot.guild_settings(interaction.guild_id)
+        settings["fallback_voice_channel"] = channel.id
+        bot.save_settings()
+        bot.schedule_follow(interaction.guild)
+        await interaction.response.send_message(
+            f"When the owner or a followed friend leaves voice, I’ll wait in **{channel.name}**.",
+            ephemeral=True,
+        )
+
+    @app_commands.command(name="return-off", description="Stop returning to a waiting voice channel")
+    async def return_off(self, interaction: discord.Interaction):
+        if not await self.owner_only(interaction):
+            return
+        bot = interaction.client
+        settings = bot.guild_settings(interaction.guild_id)
+        settings["fallback_voice_channel"] = None
+        bot.returning_guilds.discard(interaction.guild_id)
+        bot.save_settings()
+        bot.schedule_follow(interaction.guild)
+        await interaction.response.send_message("Return voice channel cleared.", ephemeral=True)
+
     @app_commands.command(name="mode", description="Choose who the companion follows")
     @app_commands.choices(mode=[
         app_commands.Choice(name="Owner only", value="owner"),
@@ -492,6 +539,7 @@ class CompanionCommands(app_commands.Group):
             return
         bot = interaction.client
         bot.paused_guilds.discard(interaction.guild_id)
+        bot.returning_guilds.discard(interaction.guild_id)
         await bot.sync_voice(interaction.guild)
         voice = interaction.guild.voice_client
         if voice and voice.is_connected() and voice.channel.id == interaction.user.voice.channel.id:
@@ -519,6 +567,7 @@ class CompanionCommands(app_commands.Group):
             return
         bot = interaction.client
         bot.paused_guilds.discard(interaction.guild_id)
+        bot.returning_guilds.discard(interaction.guild_id)
         await bot.sync_voice(interaction.guild)
         await bot.update_mood(interaction.guild)
         await interaction.response.send_message("Automatic following resumed.", ephemeral=True)
@@ -533,11 +582,15 @@ class CompanionCommands(app_commands.Group):
         mood = settings["mood"]
         greeting = "on" if settings["greeting_enabled"] else "off"
         summary = "on" if settings["summary_channel"] else "off"
+        fallback_id = settings["fallback_voice_channel"]
+        fallback = interaction.guild.get_channel(fallback_id) if fallback_id else None
+        return_channel = fallback.mention if fallback else "none"
         paused = "paused" if interaction.guild_id in interaction.client.paused_guilds else "active"
         await interaction.response.send_message(
             f"**Companion status** · {paused}\n"
             f"Voice: {location}\nMood: `{mood}` · Follow mode: `{settings['follow_mode']}`\n"
-            f"Greeting: {greeting} · Journey summaries: {summary} · Allowed friends: {len(settings['friends'])}",
+            f"Greeting: {greeting} · Journey summaries: {summary} · Return channel: {return_channel}\n"
+            f"Allowed friends: {len(settings['friends'])}",
             ephemeral=True,
         )
 

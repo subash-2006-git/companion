@@ -22,6 +22,8 @@ Only the configured owner can change settings or control the companion. Invite t
 | `/companion greeting-off` | Disable arrival messages. |
 | `/companion journey-channel channel` | Send departure notices and a session duration/channel route to the selected text channel. |
 | `/companion journey-off` | Disable journey summaries. |
+| `/companion return-channel channel` | Choose the voice channel the bot moves to when the owner or a followed friend leaves voice. |
+| `/companion return-off` | Clear the return voice channel; the bot leaves when nobody it follows is in voice. |
 | `/companion mode owner/friends` | Follow only the owner, or the owner plus allowed friends. |
 | `/companion friend-add user` | Add a server member to the friend allowlist. |
 | `/companion friend-remove user` | Remove a member from the allowlist. |
