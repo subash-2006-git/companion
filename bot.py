@@ -79,6 +79,18 @@ class CompanionBot(discord.Client):
         super().__init__(intents=intents)
         # One lock per server, so quick channel hopping can't overlap connects.
         self.locks = defaultdict(asyncio.Lock)
+        self.follow_tasks = {}
+
+    def schedule_follow(self, guild: discord.Guild):
+        """Keep at most one startup/recovery follow loop per server."""
+        task = self.follow_tasks.get(guild.id)
+        if task is None or task.done():
+            task = asyncio.create_task(self.follow(guild))
+            self.follow_tasks[guild.id] = task
+            task.add_done_callback(
+                lambda finished, guild_id=guild.id: self.follow_tasks.pop(guild_id, None)
+                if self.follow_tasks.get(guild_id) is finished else None
+            )
 
     async def start_web(self):
         """Start a tiny web server so Render sees an open port."""
@@ -155,12 +167,12 @@ class CompanionBot(discord.Client):
         log.info("Logged in as %s", self.user)
         # Catch up if you were already in a call when the bot started.
         for guild in self.guilds:
-            asyncio.create_task(self.follow(guild))
+            self.schedule_follow(guild)
 
     async def on_voice_state_update(self, member, before, after):
         # Ignore other people, and mute/deafen/stream changes.
         if member.id == OWNER_ID and before.channel != after.channel:
-            asyncio.create_task(self.follow(member.guild))
+            self.schedule_follow(member.guild)
 
 
 async def main():
