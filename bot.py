@@ -148,8 +148,21 @@ class CompanionBot(discord.Client):
                     return
 
                 perms = target.permissions_for(guild.me)
-                if not (perms.view_channel and perms.connect):
-                    log.warning("No permission to join %s", target.name)
+                missing = [
+                    name for name, allowed in (
+                        ("view_channel", perms.view_channel),
+                        ("connect", perms.connect),
+                    ) if not allowed
+                ]
+                if missing:
+                    log.warning(
+                        "Cannot join voice channel %s (%s) in %s (%s): missing %s",
+                        target.name,
+                        target.id,
+                        guild.name,
+                        guild.id,
+                        ", ".join(missing),
+                    )
                     return
 
                 if voice and voice.is_connected() and voice.channel.id == target.id:
