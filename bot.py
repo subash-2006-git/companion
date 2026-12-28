@@ -9,12 +9,16 @@ Setup:
 """
 
 import asyncio
+import json
 import logging
 import os
+import random
+import time
 from collections import defaultdict
 from pathlib import Path
 
 import discord
+from discord import app_commands
 from aiohttp import web
 from dotenv import load_dotenv
 
@@ -29,6 +33,16 @@ except ValueError as exc:
     raise SystemExit("OWNER_ID must be your numeric Discord user ID.") from exc
 
 log = logging.getLogger("discord.companion")
+SETTINGS_PATH = Path(__file__).with_name("companion_settings.json")
+DEFAULT_SETTINGS = {
+    "mood": "auto",
+    "greeting_enabled": False,
+    "greeting": "",
+    "greeting_channel": None,
+    "summary_channel": None,
+    "follow_mode": "owner",
+    "friends": [],
+}
 
 # Neither of these is a privileged intent.
 intents = discord.Intents.none()
@@ -42,6 +56,138 @@ class CompanionBot(discord.Client):
         # One lock per server, so quick channel hopping can't overlap connects.
         self.locks = defaultdict(asyncio.Lock)
         self.follow_tasks = {}
+        self.paused_guilds = set()
+        self.sessions = {}
+        self.settings = self.load_settings()
+        self.commands_synced = False
+        self.tree = app_commands.CommandTree(self)
+        self.tree.add_command(CompanionCommands())
+
+    @staticmethod
+    def load_settings():
+        try:
+            data = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except FileNotFoundError:
+            return {}
+        except (OSError, json.JSONDecodeError):
+            log.exception("Could not read companion settings; using defaults")
+            return {}
+
+    def guild_settings(self, guild_id: int):
+        current = self.settings.setdefault(str(guild_id), {})
+        for key, value in DEFAULT_SETTINGS.items():
+            current.setdefault(key, value.copy() if isinstance(value, list) else value)
+        return current
+
+    def save_settings(self):
+        temporary = SETTINGS_PATH.with_suffix(".tmp")
+        try:
+            temporary.write_text(json.dumps(self.settings, indent=2), encoding="utf-8")
+            temporary.replace(SETTINGS_PATH)
+        except OSError:
+            log.exception("Could not save companion settings")
+
+    def target_member(self, guild: discord.Guild):
+        owner = guild.get_member(OWNER_ID)
+        if owner and owner.voice and owner.voice.channel:
+            return owner
+        settings = self.guild_settings(guild.id)
+        if settings["follow_mode"] == "friends":
+            for user_id in sorted(settings["friends"]):
+                member = guild.get_member(user_id)
+                if member and member.voice and member.voice.channel:
+                    return member
+        return None
+
+    def start_session(self, guild: discord.Guild, channel: discord.VoiceChannel):
+        session = self.sessions.setdefault(
+            guild.id,
+            {"started": time.monotonic(), "segments": [], "current": None},
+        )
+        session["current"] = {"channel_id": channel.id, "name": channel.name, "started": time.monotonic()}
+
+    def close_segment(self, guild: discord.Guild):
+        session = self.sessions.get(guild.id)
+        current = session and session.get("current")
+        if current:
+            session["segments"].append({
+                "name": current["name"],
+                "seconds": max(0, int(time.monotonic() - current["started"])),
+            })
+            session["current"] = None
+
+    async def finish_session(self, guild: discord.Guild):
+        session = self.sessions.pop(guild.id, None)
+        if not session:
+            return
+        self.close_session_data(session)
+        settings = self.guild_settings(guild.id)
+        channel_id = settings["summary_channel"]
+        channel = guild.get_channel(channel_id) if channel_id else None
+        if not channel:
+            return
+        elapsed = max(0, int(time.monotonic() - session["started"]))
+        visits = session["segments"][-12:]
+        route = " → ".join(
+            f"{item['name']} ({format_duration(item['seconds'])})" for item in visits
+        ) or "Voice chat"
+        try:
+            embed = discord.Embed(
+                title="🧭 Voice journey complete",
+                description=route,
+                color=discord.Color.blurple(),
+            )
+            embed.add_field(name="Time together", value=format_duration(elapsed))
+            await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+        except discord.DiscordException:
+            log.exception("Could not post voice journey summary in %s (%s)", guild.name, guild.id)
+
+    @staticmethod
+    def close_session_data(session):
+        current = session.get("current")
+        if current:
+            session["segments"].append({
+                "name": current["name"],
+                "seconds": max(0, int(time.monotonic() - current["started"])),
+            })
+            session["current"] = None
+
+    async def post_greeting(self, guild: discord.Guild, voice_channel: discord.VoiceChannel):
+        settings = self.guild_settings(guild.id)
+        if not settings["greeting_enabled"] or not settings["greeting"]:
+            return
+        channel_id = settings["greeting_channel"]
+        channel = guild.get_channel(channel_id) if channel_id else None
+        if not channel:
+            return
+        greetings = [part.strip() for part in settings["greeting"].split("|") if part.strip()]
+        try:
+            await channel.send(
+                random.choice(greetings) if greetings else settings["greeting"],
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        except discord.DiscordException:
+            log.exception("Could not post companion greeting in %s (%s)", guild.name, guild.id)
+
+    async def update_mood(self, guild: discord.Guild | None = None):
+        if guild is None:
+            guild = next(iter(self.guilds), None)
+        if guild is None:
+            return
+        mood = self.guild_settings(guild.id)["mood"]
+        member = self.target_member(guild)
+        if mood == "auto":
+            if guild.id in self.paused_guilds:
+                text = "Taking a break"
+            else:
+                text = f"Hanging out in {member.voice.channel.name}" if member else "Waiting to hang out"
+        else:
+            text = mood
+        try:
+            await self.change_presence(activity=discord.CustomActivity(name=text[:128]))
+        except discord.DiscordException:
+            log.exception("Could not update companion mood")
 
     def schedule_follow(self, guild: discord.Guild):
         """Keep at most one startup/recovery follow loop per server."""
@@ -91,12 +237,14 @@ class CompanionBot(discord.Client):
 
     async def follow(self, guild: discord.Guild):
         """Follow the owner, then check that the bot actually stayed."""
+        if guild.id in self.paused_guilds:
+            return
         retry_delays = (1, 2)
         for attempt in range(1, len(retry_delays) + 2):
             await self.sync_voice(guild)
 
-            owner = guild.get_member(OWNER_ID)
-            target = owner.voice.channel if owner and owner.voice else None
+            member = self.target_member(guild)
+            target = member.voice.channel if member and member.voice else None
             voice = guild.voice_client
             if target is None:
                 if voice is None:
@@ -114,15 +262,19 @@ class CompanionBot(discord.Client):
 
     async def sync_voice(self, guild: discord.Guild):
         """Put the bot wherever the owner is right now in this server."""
+        if guild.id in self.paused_guilds:
+            return
         async with self.locks[guild.id]:
-            owner = guild.get_member(OWNER_ID)
-            target = owner.voice.channel if owner and owner.voice else None
+            member = self.target_member(guild)
+            target = member.voice.channel if member and member.voice else None
             voice = guild.voice_client
 
             try:
                 if target is None:
                     if voice:
                         await voice.disconnect(force=True)
+                        self.close_segment(guild)
+                        await self.finish_session(guild)
                         log.info(
                             "Owner left voice; disconnected from %s (%s)",
                             guild.name,
@@ -154,9 +306,13 @@ class CompanionBot(discord.Client):
                 if voice:
                     # Leave and join fresh: more dependable than move_to().
                     await voice.disconnect(force=True)
+                    self.close_segment(guild)
                     await asyncio.sleep(1)
 
                 await target.connect(self_deaf=True)
+                self.start_session(guild, target)
+                await self.post_greeting(guild, target)
+                await self.update_mood(guild)
                 log.info(
                     "Joined voice channel %s (%s) in %s (%s)",
                     target.name,
@@ -172,11 +328,204 @@ class CompanionBot(discord.Client):
         # Catch up if you were already in a call when the bot started.
         for guild in self.guilds:
             self.schedule_follow(guild)
+        await self.update_mood()
+        if not self.commands_synced:
+            try:
+                synced = await self.tree.sync()
+                self.commands_synced = True
+                log.info("Synced %d application commands", len(synced))
+            except discord.DiscordException:
+                log.exception("Could not sync application commands; will retry after reconnect")
 
     async def on_voice_state_update(self, member, before, after):
         # Ignore other people, and mute/deafen/stream changes.
-        if member.id == OWNER_ID and before.channel != after.channel:
+        settings = self.guild_settings(member.guild.id)
+        is_friend = member.id in settings["friends"] and settings["follow_mode"] == "friends"
+        if (member.id == OWNER_ID or is_friend) and before.channel != after.channel:
             self.schedule_follow(member.guild)
+            await self.update_mood(member.guild)
+
+
+def format_duration(seconds: int):
+    minutes, seconds = divmod(seconds, 60)
+    hours, minutes = divmod(minutes, 60)
+    if hours:
+        return f"{hours}h {minutes}m"
+    if minutes:
+        return f"{minutes}m {seconds}s"
+    return f"{seconds}s"
+
+
+class CompanionCommands(app_commands.Group):
+    def __init__(self):
+        super().__init__(name="companion", description="Configure your voice companion", guild_only=True)
+
+    async def owner_only(self, interaction: discord.Interaction):
+        if interaction.user.id != OWNER_ID:
+            await interaction.response.send_message("Only the configured owner can change companion settings.", ephemeral=True)
+            return False
+        return True
+
+    @app_commands.command(name="mood", description="Set the companion's custom presence mood")
+    @app_commands.describe(text="Presence text, or 'auto' to show the current voice channel")
+    async def mood(self, interaction: discord.Interaction, text: str):
+        if not await self.owner_only(interaction):
+            return
+        text = text.strip()
+        if not text or len(text) > 128:
+            await interaction.response.send_message("Mood text must be 1–128 characters.", ephemeral=True)
+            return
+        bot = interaction.client
+        settings = bot.guild_settings(interaction.guild_id)
+        settings["mood"] = text
+        bot.save_settings()
+        await bot.update_mood(interaction.guild)
+        await interaction.response.send_message(f"Mood set to **{text}**.", ephemeral=True)
+
+    @app_commands.command(name="greeting", description="Set the arrival message and where it is posted")
+    @app_commands.describe(text="One greeting, or several separated by | for a random choice", channel="Text channel for the greeting")
+    async def greeting(self, interaction: discord.Interaction, text: str, channel: discord.TextChannel):
+        if not await self.owner_only(interaction):
+            return
+        text = text.strip()
+        if not text or len(text) > 1800:
+            await interaction.response.send_message("Greeting must be 1–1800 characters. Separate alternate greetings with |.", ephemeral=True)
+            return
+        settings = interaction.client.guild_settings(interaction.guild_id)
+        settings.update(greeting=text, greeting_channel=channel.id, greeting_enabled=True)
+        interaction.client.save_settings()
+        await interaction.response.send_message(f"Arrival greeting enabled in {channel.mention}.", ephemeral=True)
+
+    @app_commands.command(name="greeting-off", description="Turn off the arrival message")
+    async def greeting_off(self, interaction: discord.Interaction):
+        if not await self.owner_only(interaction):
+            return
+        settings = interaction.client.guild_settings(interaction.guild_id)
+        settings["greeting_enabled"] = False
+        interaction.client.save_settings()
+        await interaction.response.send_message("Arrival greeting turned off.", ephemeral=True)
+
+    @app_commands.command(name="journey-channel", description="Choose where voice journey summaries are posted")
+    async def journey_channel(self, interaction: discord.Interaction, channel: discord.TextChannel):
+        if not await self.owner_only(interaction):
+            return
+        settings = interaction.client.guild_settings(interaction.guild_id)
+        settings["summary_channel"] = channel.id
+        interaction.client.save_settings()
+        await interaction.response.send_message(f"Journey summaries will be posted in {channel.mention}.", ephemeral=True)
+
+    @app_commands.command(name="journey-off", description="Turn off voice journey summaries")
+    async def journey_off(self, interaction: discord.Interaction):
+        if not await self.owner_only(interaction):
+            return
+        settings = interaction.client.guild_settings(interaction.guild_id)
+        settings["summary_channel"] = None
+        interaction.client.save_settings()
+        await interaction.response.send_message("Voice journey summaries turned off.", ephemeral=True)
+
+    @app_commands.command(name="mode", description="Choose who the companion follows")
+    @app_commands.choices(mode=[
+        app_commands.Choice(name="Owner only", value="owner"),
+        app_commands.Choice(name="Owner and allowed friends", value="friends"),
+    ])
+    async def mode(self, interaction: discord.Interaction, mode: app_commands.Choice[str]):
+        if not await self.owner_only(interaction):
+            return
+        settings = interaction.client.guild_settings(interaction.guild_id)
+        settings["follow_mode"] = mode.value
+        interaction.client.save_settings()
+        interaction.client.schedule_follow(interaction.guild)
+        await interaction.response.send_message(f"Follow mode set to **{mode.name}**.", ephemeral=True)
+
+    @app_commands.command(name="friend-add", description="Allow a friend to be followed in friend mode")
+    async def friend_add(self, interaction: discord.Interaction, user: discord.Member):
+        if not await self.owner_only(interaction):
+            return
+        if user.id == OWNER_ID or user.bot:
+            await interaction.response.send_message("Choose a non-bot friend other than the owner.", ephemeral=True)
+            return
+        settings = interaction.client.guild_settings(interaction.guild_id)
+        if user.id not in settings["friends"]:
+            settings["friends"].append(user.id)
+            settings["friends"].sort()
+            interaction.client.save_settings()
+        await interaction.response.send_message(f"{user.mention} can now be followed when friend mode is on.", ephemeral=True)
+
+    @app_commands.command(name="friend-remove", description="Remove a friend from the follow allowlist")
+    async def friend_remove(self, interaction: discord.Interaction, user: discord.Member):
+        if not await self.owner_only(interaction):
+            return
+        settings = interaction.client.guild_settings(interaction.guild_id)
+        settings["friends"] = [user_id for user_id in settings["friends"] if user_id != user.id]
+        interaction.client.save_settings()
+        interaction.client.schedule_follow(interaction.guild)
+        await interaction.response.send_message(f"{user.mention} was removed from the follow allowlist.", ephemeral=True)
+
+    @app_commands.command(name="friend-list", description="Show who is allowed in friend mode")
+    async def friend_list(self, interaction: discord.Interaction):
+        if not await self.owner_only(interaction):
+            return
+        settings = interaction.client.guild_settings(interaction.guild_id)
+        names = [f"<@{user_id}>" for user_id in settings["friends"]]
+        await interaction.response.send_message("Allowed friends: " + (", ".join(names) if names else "none"), ephemeral=True)
+
+    @app_commands.command(name="summon", description="Join your current voice channel and resume following")
+    async def summon(self, interaction: discord.Interaction):
+        if not await self.owner_only(interaction):
+            return
+        if not interaction.user.voice or not interaction.user.voice.channel:
+            await interaction.response.send_message("Join a voice channel first, then summon me.", ephemeral=True)
+            return
+        bot = interaction.client
+        bot.paused_guilds.discard(interaction.guild_id)
+        await bot.sync_voice(interaction.guild)
+        voice = interaction.guild.voice_client
+        if voice and voice.is_connected() and voice.channel.id == interaction.user.voice.channel.id:
+            await interaction.response.send_message("On my way. 👋", ephemeral=True)
+        else:
+            await interaction.response.send_message("I couldn't join that channel. Check my view/connect permissions.", ephemeral=True)
+
+    @app_commands.command(name="dismiss", description="Leave voice and pause automatic following")
+    async def dismiss(self, interaction: discord.Interaction):
+        if not await self.owner_only(interaction):
+            return
+        bot = interaction.client
+        bot.paused_guilds.add(interaction.guild_id)
+        voice = interaction.guild.voice_client
+        if voice:
+            await voice.disconnect(force=True)
+            bot.close_segment(interaction.guild)
+            await bot.finish_session(interaction.guild)
+        await bot.update_mood(interaction.guild)
+        await interaction.response.send_message("Dismissed. Automatic following is paused; use `/companion resume` or `/companion summon` to return.", ephemeral=True)
+
+    @app_commands.command(name="resume", description="Resume automatic following")
+    async def resume(self, interaction: discord.Interaction):
+        if not await self.owner_only(interaction):
+            return
+        bot = interaction.client
+        bot.paused_guilds.discard(interaction.guild_id)
+        await bot.sync_voice(interaction.guild)
+        await bot.update_mood(interaction.guild)
+        await interaction.response.send_message("Automatic following resumed.", ephemeral=True)
+
+    @app_commands.command(name="status", description="Show the current companion settings and voice state")
+    async def status(self, interaction: discord.Interaction):
+        if not await self.owner_only(interaction):
+            return
+        settings = interaction.client.guild_settings(interaction.guild_id)
+        voice = interaction.guild.voice_client
+        location = voice.channel.mention if voice and voice.is_connected() else "not in voice"
+        mood = settings["mood"]
+        greeting = "on" if settings["greeting_enabled"] else "off"
+        summary = "on" if settings["summary_channel"] else "off"
+        paused = "paused" if interaction.guild_id in interaction.client.paused_guilds else "active"
+        await interaction.response.send_message(
+            f"**Companion status** · {paused}\n"
+            f"Voice: {location}\nMood: `{mood}` · Follow mode: `{settings['follow_mode']}`\n"
+            f"Greeting: {greeting} · Journey summaries: {summary} · Allowed friends: {len(settings['friends'])}",
+            ephemeral=True,
+        )
 
 
 async def main():
