@@ -7,7 +7,7 @@ A small Discord bot that follows the configured owner, with optional friend mode
 - By default, the bot follows only the account configured by `OWNER_ID`.
 - In friend mode, it also follows allowlisted server members when the owner is not in voice.
 - It joins self-deafened. It does not play, record, or transmit audio.
-- It needs permission to view and connect to voice channels. It also needs send-message permission in channels selected for greetings and journey summaries.
+- It needs permission to view and connect to voice channels. Greetings are posted in the voice channel's chat; journey summaries and departure notices go to the selected text channel.
 - Slash command settings are stored by server in `companion_settings.json`.
 - The bot exposes `/health` for process liveness and `/ready` for Discord connection readiness.
 
@@ -18,9 +18,9 @@ Only the configured owner can change settings or control the companion. Invite t
 | Command | What it does |
 | --- | --- |
 | `/companion mood text` | Set custom presence text, or use `auto` to show the current voice channel or waiting state. |
-| `/companion greeting text channel` | Enable an arrival message in a text channel. Separate choices with `|` to pick a random greeting each time. |
+| `/companion greeting text` | Enable an arrival message in the voice channel's chat. Separate choices with `|` to pick a random greeting each time. |
 | `/companion greeting-off` | Disable arrival messages. |
-| `/companion journey-channel channel` | Post a session duration and channel route when the companion leaves. |
+| `/companion journey-channel channel` | Send departure notices and a session duration/channel route to the selected text channel. |
 | `/companion journey-off` | Disable journey summaries. |
 | `/companion mode owner/friends` | Follow only the owner, or the owner plus allowed friends. |
 | `/companion friend-add user` | Add a server member to the friend allowlist. |

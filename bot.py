@@ -38,7 +38,6 @@ DEFAULT_SETTINGS = {
     "mood": "auto",
     "greeting_enabled": False,
     "greeting": "",
-    "greeting_channel": None,
     "summary_channel": None,
     "follow_mode": "owner",
     "friends": [],
@@ -157,18 +156,31 @@ class CompanionBot(discord.Client):
         settings = self.guild_settings(guild.id)
         if not settings["greeting_enabled"] or not settings["greeting"]:
             return
-        channel_id = settings["greeting_channel"]
-        channel = guild.get_channel(channel_id) if channel_id else None
-        if not channel:
-            return
         greetings = [part.strip() for part in settings["greeting"].split("|") if part.strip()]
         try:
-            await channel.send(
+            await voice_channel.send(
                 random.choice(greetings) if greetings else settings["greeting"],
                 allowed_mentions=discord.AllowedMentions.none(),
             )
         except discord.DiscordException:
-            log.exception("Could not post companion greeting in %s (%s)", guild.name, guild.id)
+            log.exception(
+                "Could not post companion greeting in voice channel %s (%s)",
+                voice_channel.name,
+                voice_channel.id,
+            )
+
+    async def notify_departure(self, guild: discord.Guild, member: discord.Member, channel_name: str):
+        channel_id = self.guild_settings(guild.id)["summary_channel"]
+        channel = guild.get_channel(channel_id) if channel_id else None
+        if not channel:
+            return
+        try:
+            await channel.send(
+                f"👋 **{member.display_name} left voice** · {channel_name}",
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        except discord.DiscordException:
+            log.exception("Could not post voice departure notice in %s (%s)", guild.name, guild.id)
 
     async def update_mood(self, guild: discord.Guild | None = None):
         if guild is None:
@@ -342,6 +354,8 @@ class CompanionBot(discord.Client):
         settings = self.guild_settings(member.guild.id)
         is_friend = member.id in settings["friends"] and settings["follow_mode"] == "friends"
         if (member.id == OWNER_ID or is_friend) and before.channel != after.channel:
+            if before.channel is not None and after.channel is None:
+                await self.notify_departure(member.guild, member, before.channel.name)
             self.schedule_follow(member.guild)
             await self.update_mood(member.guild)
 
@@ -382,9 +396,9 @@ class CompanionCommands(app_commands.Group):
         await bot.update_mood(interaction.guild)
         await interaction.response.send_message(f"Mood set to **{text}**.", ephemeral=True)
 
-    @app_commands.command(name="greeting", description="Set the arrival message and where it is posted")
-    @app_commands.describe(text="One greeting, or several separated by | for a random choice", channel="Text channel for the greeting")
-    async def greeting(self, interaction: discord.Interaction, text: str, channel: discord.TextChannel):
+    @app_commands.command(name="greeting", description="Set the message posted in voice chat when the companion joins")
+    @app_commands.describe(text="One greeting, or several separated by | for a random choice")
+    async def greeting(self, interaction: discord.Interaction, text: str):
         if not await self.owner_only(interaction):
             return
         text = text.strip()
@@ -392,9 +406,9 @@ class CompanionCommands(app_commands.Group):
             await interaction.response.send_message("Greeting must be 1–1800 characters. Separate alternate greetings with |.", ephemeral=True)
             return
         settings = interaction.client.guild_settings(interaction.guild_id)
-        settings.update(greeting=text, greeting_channel=channel.id, greeting_enabled=True)
+        settings.update(greeting=text, greeting_enabled=True)
         interaction.client.save_settings()
-        await interaction.response.send_message(f"Arrival greeting enabled in {channel.mention}.", ephemeral=True)
+        await interaction.response.send_message("Arrival greeting enabled in the voice channel chat.", ephemeral=True)
 
     @app_commands.command(name="greeting-off", description="Turn off the arrival message")
     async def greeting_off(self, interaction: discord.Interaction):
