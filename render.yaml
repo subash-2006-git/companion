@@ -11,3 +11,17 @@ services:
         sync: false
       - key: OWNER_ID
         sync: false
+      - key: RETURN_CHANNEL_ID
+        sync: false
+      - key: TTS_ROLE_IDS
+        sync: false
+      - key: TTS_VOICE
+        sync: false
+      - key: TTS_TAMIL_VOICE
+        sync: false
+      - key: TTS_ENGINE
+        sync: false
+      - key: TTS_THANGLISH
+        sync: false
+      - key: TTS_ENGLISH_VOICE
+        sync: false

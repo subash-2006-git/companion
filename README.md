@@ -1,52 +1,46 @@
-# Companion Bot
+# TTS Bot
 
-A small Discord bot that follows the configured owner, with optional friend mode and customizable social features.
+A Discord bot that waits in one voice channel, comes to you when asked, and reads chat aloud.
 
-## Behavior and privacy
+## Commands
 
-- By default, the bot follows only the account configured by `OWNER_ID`.
-- In friend mode, it also follows allowlisted server members when the owner is not in voice.
-- It joins self-deafened. It does not play, record, or transmit audio.
-- It needs permission to view and connect to voice channels. Greetings are posted in the voice channel's chat; journey summaries and departure notices go to the selected text channel.
-- Slash command settings are stored by server in `companion_settings.json`.
-- The bot exposes `/health` for process liveness and `/ready` for Discord connection readiness.
-
-## Slash commands
-
-Only the configured owner can change settings or control the companion. Invite the application with the `bot` and `applications.commands` scopes.
+Type these as normal messages. Only the owner and members with a role in `TTS_ROLE_IDS` can use them.
 
 | Command | What it does |
 | --- | --- |
-| `/companion mood text` | Set custom presence text, or use `auto` to show the current voice channel or waiting state. |
-| `/companion greeting text` | Enable an arrival message in the voice channel's chat. Separate choices with `|` to pick a random greeting each time. |
-| `/companion greeting-off` | Disable arrival messages. |
-| `/companion journey-channel channel` | Send departure notices and a session duration/channel route to the selected text channel. |
-| `/companion journey-off` | Disable journey summaries. |
-| `/companion return-channel channel` | Choose the voice channel the bot moves to when the owner or a followed friend leaves voice. |
-| `/companion return-off` | Clear the return voice channel; the bot leaves when nobody it follows is in voice. |
-| `/companion mode owner/friends` | Follow only the owner, or the owner plus allowed friends. |
-| `/companion friend-add user` | Add a server member to the friend allowlist. |
-| `/companion friend-remove user` | Remove a member from the allowlist. |
-| `/companion friend-list` | Show the allowlist. |
-| `/companion summon` | Join the owner's current voice channel and resume following. |
-| `/companion dismiss` | Leave voice and pause automatic following. |
-| `/companion resume` | Resume automatic following. |
-| `/companion status` | Show current settings and voice state. |
+| `.tts start` | The bot joins your voice channel and reads that text channel and the voice channel's chat. |
+| `.tts stop` | Stops reading and returns to the fixed channel. |
+| `!switch` | Switches between the Thanglish (Indian) and English (American) accent. Starts as Thanglish after a restart. |
 
-## Run locally
+When everyone leaves (bots don't count), TTS stops and the bot returns to the fixed channel.
 
-Install the dependencies and create a `.env` file next to `bot.py`:
+It reads messages, emoji names and sticker names, not the sender's name. Bot messages are ignored, links are read as "link", and messages are cut at 400 characters. The text is sent to Microsoft's online speech service (through `edge-tts`), or to Google's (through `gTTS`) as a backup.
 
-```dotenv
-DISCORD_TOKEN=your-bot-token
-OWNER_ID=your-numeric-discord-user-id
-```
+## Thanglish
 
-Then start the bot:
+Thanglish is read as typed by the Indian English voice. If you set `TTS_THANGLISH=tamil`, messages containing common Thanglish words are instead converted to Tamil script (using Google Input Tools, an unofficial endpoint) and read by a female Tamil voice. To add words that should trigger this, edit `HINTS` in `thanglish.py`.
+
+## Settings
+
+| Variable | Setting |
+| --- | --- |
+| `DISCORD_TOKEN` | Bot token (required) |
+| `OWNER_ID` | Your user ID (required) |
+| `RETURN_CHANNEL_ID` | Fixed voice channel. Empty: the bot leaves voice when TTS is off. |
+| `TTS_ROLE_IDS` | Allowed role IDs, comma-separated |
+| `TTS_ENGINE` | `edge` (default, Google as backup) or `google`. The voice settings below apply to Edge only. |
+| `TTS_VOICE` | Voice (default `en-IN-NeerjaExpressiveNeural`) |
+| `TTS_TAMIL_VOICE` | Voice for Tamil script (default `ta-IN-PallaviNeural`) |
+
+## Run
+
+Turn on **Message Content Intent** in the Developer Portal (Bot page). The bot needs View Channel, Send Messages, Connect and Speak.
 
 ```sh
 pip install -r requirements.txt
 python bot.py
 ```
 
-Keep the token private. For Render, set `DISCORD_TOKEN` and `OWNER_ID` as service environment variables. The included `render.yaml` configures `/health` as the service health check. Render's filesystem may reset on redeploy; use a persistent disk if you need slash-command settings to survive redeploys.
+On Render, set the variables under **Environment**.
+
+To compare female voices, run `python voices.py "your sentence"`.
